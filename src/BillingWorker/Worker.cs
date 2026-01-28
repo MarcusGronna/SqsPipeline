@@ -1,3 +1,4 @@
+using System;
 using System.Linq.Expressions;
 using System.Text.Json;
 using Amazon.SQS;
@@ -82,6 +83,106 @@ public sealed class Worker : BackgroundService
 
     private async Task HandleMessageAsync(Message msg, CancellationToken ct)
     {
+        var receiveCount = msg.Attributes.TryGetValue("ApproximateReceiveCount", out var rc) ? rc : "?";
+        _logger.LogInformation("Received message. MessageId={MessageId}, ApproxReceiveCount={ReceiveCount}", msg.MessageId, receiveCount);
 
+        ChargeSessionCompleted? evt;
+        try
+        {
+            evt = JsonSerializer.Deserialize<ChargeSessionCompleted>(msg.Body, JsonOptions);
+            if (evt is null) throw new JsonException("Deserialized event was null");
+        }
+        catch (Exception ex)
+        {
+            // Poison message: go to DLQ after maxReceiveCount 'cause we don't delete
+            _logger.LogError(ex, "Failed to deserialize message body. Leaving message for retry/DLQ. MessageId={MessageId}", msg.MessageId);
+            return;
+        }
+
+        // --- Idempotency key is mandatory for safe processing ---
+        if (string.IsNullOrWhiteSpace(evt.IdempotencyKey))
+        {
+            _logger.LogError("Missing IdempotencyKey. Leaving message for retry/DLQ. MessageId={MessageId}", msg.MessageId);
+            return;
+        }
+
+        var lease = TimeSpan.FromSeconds(_billingOptions.LeaseSeconds);
+
+        IdempotencyAcquireResult acquire;
+        try
+        {
+            acquire = await _store.TryAcquireAsync(evt.IdempotencyKey, lease, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Idempotency store error. Leaving message for retry/DLQ. MessageId={MessageId}", msg.MessageId);
+            return;
+        }
+
+        if (acquire == IdempotencyAcquireResult.AlreadyCompleted)
+        {
+            _logger.LogWarning("Duplicate detected (AlreadyCompleted). Deleting message without re-processing. IdempotencyKey={Key}", evt.IdempotencyKey);
+            await DeleteAsync(msg, ct);
+            return;
+        }
+
+        // Acquired
+        try
+        {
+            await ProcessBillingAsync(evt, ct);
+
+            await _store.MarkCompletedAsync(evt.IdempotencyKey, evt, ct);
+
+            await DeleteAsync(msg, ct);
+
+            _logger.LogInformation(
+                "Processed OK. SessionId={SessionId}, VehicleId{VehicleId}, Kwh={Kwh}, PriceEur={Price}, IdempotencyKey={Key}",
+                evt.SessionId, evt.VehicleId, evt.Kwh, evt.PriceEur, evt.IdempotencyKey);
+        }
+        catch (Exception ex)
+        {
+            // Important: no DeleteMessage -> SQS retry -> DLQ after maxReceiveCount :contentReference[oaicite:9]{index=9}
+            _logger.LogError(ex,
+                "Processing failed. Message will be retried and may go to DLQ. SessionId={SessionId}, IdempotencyKey={Key}",
+                evt.SessionId, evt.IdempotencyKey);
+
+            try
+            {
+                await _store.ReleaseAsync(evt.IdempotencyKey, ex, ct);
+            }
+            catch (Exception releaseEx)
+            {
+                _logger.LogError(releaseEx, "Failed to release idempotency lease (will rely on lease expiry). Key={Key}",
+                    evt.IdempotencyKey);
+            }
+        }
+    }
+
+    private async Task ProcessBillingAsync(ChargeSessionCompleted evt, CancellationToken ct)
+    {
+        // Demo-function: here we would normally call on "billing engine", write to DB, etc.
+        // For DLQ-test: trigger a derministic error.
+        if (_billingOptions.SimulateFailure)
+        {
+            throw new InvalidOperationException("Simulated failure (BILLING_SIMULATE_FAILURE=true).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_billingOptions.FailOnVehicleId) && string.Equals(evt.VehicleId, _billingOptions.FailOnVehicleId, StringComparison.OrdinalIgnoreCase)) 
+        { 
+            throw new InvalidOperationException($"Posion-pill failure for VehicleId={evt.VehicleId}"); 
+        }
+
+        // Simulate some work
+        await Task.Delay(150, ct);
+    }
+
+    private async Task DeleteAsync(Message msg, CancellationToken ct)
+    {
+        // Delete demands ReceiptHandle from this receive. :contentReference[oaicite:10]{index=10}
+        await _sqs.DeleteMessageAsync(new DeleteMessageRequest
+        {
+            QueueUrl = _sqsOptions.QueueUrl,
+            ReceiptHandle = msg.ReceiptHandle
+        }, ct);
     }
 }
