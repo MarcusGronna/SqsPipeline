@@ -1,7 +1,7 @@
 ﻿namespace Shared;
 
 public sealed record ChargeSessionCompleted(
-    string SessionID,
+    string SessionId,
     string VehicleId,
     decimal Kwh,
     decimal PriceEur,
