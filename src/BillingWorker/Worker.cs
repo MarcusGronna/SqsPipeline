@@ -82,10 +82,10 @@ public sealed class Worker : BackgroundService
 
     private async Task HandleMessageAsync(Message msg, CancellationToken ct)
     {
-        var receiveCount = 
+        var receiveCount =
             msg.Attributes is not null &&
-            msg.Attributes.TryGetValue("ApproximateReceiveCount", out var rc) 
-            ? rc 
+            msg.Attributes.TryGetValue("ApproximateReceiveCount", out var rc)
+            ? rc
             : "?";
         _logger.LogInformation("Received message. MessageId={MessageId}, ApproxReceiveCount={ReceiveCount}", msg.MessageId, receiveCount);
 
@@ -176,9 +176,9 @@ public sealed class Worker : BackgroundService
             throw new InvalidOperationException("Simulated failure (BILLING_SIMULATE_FAILURE=true).");
         }
 
-        if (!string.IsNullOrWhiteSpace(_billingOptions.FailOnVehicleId) && string.Equals(evt.VehicleId, _billingOptions.FailOnVehicleId, StringComparison.OrdinalIgnoreCase)) 
-        { 
-            throw new InvalidOperationException($"Posion-pill failure for VehicleId={evt.VehicleId}"); 
+        if (!string.IsNullOrWhiteSpace(_billingOptions.FailOnVehicleId) && string.Equals(evt.VehicleId, _billingOptions.FailOnVehicleId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"Posion-pill failure for VehicleId={evt.VehicleId}");
         }
 
         // Simulate some work
