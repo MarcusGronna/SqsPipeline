@@ -1,10 +1,7 @@
-using System;
-using System.Linq.Expressions;
 using System.Text.Json;
 using Amazon.SQS;
 using Amazon.SQS.Model;
 using BillingWorker.Persistence;
-using Microsoft.Extensions.Options;
 using Shared;
 
 namespace BillingWorker;
@@ -48,20 +45,22 @@ public sealed class Worker : BackgroundService
                 var request = new ReceiveMessageRequest
                 {
                     QueueUrl = _sqsOptions.QueueUrl,
-                    WaitTimeSeconds = _sqsOptions.WaitTimeSeconds,              // long polling :contentReference[oaicite:6]{index=6}
-                    MaxNumberOfMessages = _sqsOptions.MaxNumberOfMessages,      // up to 10 :contentReference[oaicite:7]{index=7}
-                    VisibilityTimeout = _sqsOptions.VisibilityTimeoutSeconds,   // processing window :contentReference[oaicite:8]{index=8}
-                    AttributeNames = new List<string> { "AproximateReceiveCount" }
+                    WaitTimeSeconds = _sqsOptions.WaitTimeSeconds,              // long polling
+                    MaxNumberOfMessages = _sqsOptions.MaxNumberOfMessages,      // up to 10
+                    VisibilityTimeout = _sqsOptions.VisibilityTimeoutSeconds,   // processing window
+                    MessageSystemAttributeNames = new List<string> { "AproximateReceiveCount" }
                 };
 
                 var response = await _sqs.ReceiveMessageAsync(request, stoppingToken);
 
-                if (response.Messages.Count == 0)
+                var messages = response?.Messages ?? [];
+
+                if (messages.Count == 0)
                 {
                     continue;
                 }
 
-                foreach (var msg in response.Messages)
+                foreach (var msg in messages)
                 {
                     await HandleMessageAsync(msg, stoppingToken);
                 }
@@ -83,8 +82,18 @@ public sealed class Worker : BackgroundService
 
     private async Task HandleMessageAsync(Message msg, CancellationToken ct)
     {
-        var receiveCount = msg.Attributes.TryGetValue("ApproximateReceiveCount", out var rc) ? rc : "?";
+        var receiveCount = 
+            msg.Attributes is not null &&
+            msg.Attributes.TryGetValue("ApproximateReceiveCount", out var rc) 
+            ? rc 
+            : "?";
         _logger.LogInformation("Received message. MessageId={MessageId}, ApproxReceiveCount={ReceiveCount}", msg.MessageId, receiveCount);
+
+        if (string.IsNullOrWhiteSpace(msg.Body))
+        {
+            _logger.LogError("Message body was empty/null. Leaving message for retry/DLQ. MessageId={MessageId}", msg.MessageId);
+            return;
+        }
 
         ChargeSessionCompleted? evt;
         try
@@ -141,7 +150,7 @@ public sealed class Worker : BackgroundService
         }
         catch (Exception ex)
         {
-            // Important: no DeleteMessage -> SQS retry -> DLQ after maxReceiveCount :contentReference[oaicite:9]{index=9}
+            // Important: no DeleteMessage -> SQS retry -> DLQ after maxReceiveCount
             _logger.LogError(ex,
                 "Processing failed. Message will be retried and may go to DLQ. SessionId={SessionId}, IdempotencyKey={Key}",
                 evt.SessionId, evt.IdempotencyKey);
@@ -178,7 +187,7 @@ public sealed class Worker : BackgroundService
 
     private async Task DeleteAsync(Message msg, CancellationToken ct)
     {
-        // Delete demands ReceiptHandle from this receive. :contentReference[oaicite:10]{index=10}
+        // Delete demands ReceiptHandle from this receive.
         await _sqs.DeleteMessageAsync(new DeleteMessageRequest
         {
             QueueUrl = _sqsOptions.QueueUrl,
