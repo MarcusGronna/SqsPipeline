@@ -1,8 +1,6 @@
-using Amazon.Extensions.NETCore.Setup;
 using Amazon.SQS;
 using BillingWorker;
 using BillingWorker.Persistence;
-using Microsoft.Extensions.Options;
 
 var builder = Host.CreateApplicationBuilder(args);
 
@@ -16,7 +14,7 @@ if (string.IsNullOrWhiteSpace(queueUrl))
 
 // Optional tuning via env vars (good for quick DLQ-tests localy)
 int waitTimeSeconds = int.TryParse(
-    builder.Configuration["SQS_WAIT_TIME_SECONDS"], 
+    builder.Configuration["SQS_WAIT_TIME_SECONDS"],
     out var w) ? w : 20; // long polling
 int visibilityTimeoutSeconds = int.TryParse(
     builder.Configuration["SQS_VISIBILITY_TIMEOUT_SECONDS"],
@@ -31,7 +29,7 @@ var sqliteConnectionString = $"Data Source={dbPath}";
 // Poison-pill toggle
 var failOnVehicleId = builder.Configuration["BILLING_FAIL_ON_VEHICLE-ID"];
 var simulateFailure = bool.TryParse(
-    builder.Configuration["BILLING_SIMULATE_FAILURE"], 
+    builder.Configuration["BILLING_SIMULATE_FAILURE"],
     out var sf) && sf;
 
 // Bind options (easy without appsettings here)
